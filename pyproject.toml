@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,7 +8,8 @@ version = "0.1.1"
 description = "Find and fix hard-coded secrets in MCP / AI-agent configs (Claude, Cursor, VS Code, Windsurf, Codex)."
 readme = "README.md"
 requires-python = ">=3.9"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 
 authors = [{ name = "Svastikkka", email = "hello@svastikkka.com" }]
 keywords = ["mcp", "secrets", "security", "ai-agents", "claude", "cursor", "devsecops"]
@@ -16,7 +17,6 @@ classifiers = [
   "Programming Language :: Python :: 3",
   "Topic :: Security",
   "Environment :: Console",
-  "License :: OSI Approved :: MIT License",
 ]
 
 [project.urls]

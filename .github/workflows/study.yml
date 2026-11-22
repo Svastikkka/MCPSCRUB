@@ -1,0 +1,42 @@
+name: study
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Max search results read per query"
+        default: "200"
+      sample:
+        description: "Number of repos to scan (0 = all candidates)"
+        default: "300"
+
+permissions:
+  contents: read
+
+jobs:
+  study:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Find candidate repos
+        env:
+          STUDY_TOKEN: ${{ secrets.STUDY_TOKEN }}
+        run: python scripts/find_repos.py --limit "${{ inputs.limit }}" -o study/repos.txt
+
+      - name: Scan repos
+        run: python scripts/scan_study.py study/repos.txt --sample "${{ inputs.sample }}" --workers 8 --out study > /dev/null
+
+      - name: Anonymous summary
+        run: cat study/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload results (private, short retention)
+        uses: actions/upload-artifact@v4
+        with:
+          name: study-results
+          path: study/
+          retention-days: 7

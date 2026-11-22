@@ -143,7 +143,8 @@ class ScanAndFixTests(unittest.TestCase):
         self.assertIn("// Cursor allows comments", text)  # formatting preserved
         env = self.cfg.parent / mcpscrub.ENV_FILE_NAME
         self.assertIn(GH, env.read_text())
-        self.assertEqual(stat.S_IMODE(env.stat().st_mode), 0o600)
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(env.stat().st_mode), 0o600)
         self.assertEqual(mcpscrub.scan_file(self.cfg, "auto"), [])
 
     def test_dry_run_does_not_write_and_masks(self):

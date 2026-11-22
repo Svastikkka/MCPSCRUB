@@ -137,7 +137,7 @@ def main() -> int:
             results.append(res)
             fh.write(json.dumps(res) + "\n")
             n = len(res.get("findings", []))
-            print(f"[{i}/{len(urls)}] {res['status']:<13} {n:>3} findings  {res['repo']}", file=sys.stderr)
+            print(f"[{i}/{len(urls)}] {res['status']:<13} {n:>3} findings", file=sys.stderr)
 
     summary = summarize(results)
     (out / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
