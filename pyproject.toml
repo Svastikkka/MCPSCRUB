@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mcpscrub"
+version = "0.1.1"
+description = "Find and fix hard-coded secrets in MCP / AI-agent configs (Claude, Cursor, VS Code, Windsurf, Codex)."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+
+authors = [{ name = "Svastikkka", email = "hello@svastikkka.com" }]
+keywords = ["mcp", "secrets", "security", "ai-agents", "claude", "cursor", "devsecops"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Topic :: Security",
+  "Environment :: Console",
+  "License :: OSI Approved :: MIT License",
+]
+
+[project.urls]
+Homepage = "https://svastikkka.com"
+
+[project.scripts]
+mcpscrub = "mcpscrub:main"
+
+[tool.setuptools]
+py-modules = ["mcpscrub"]

@@ -1,0 +1,176 @@
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import mcpscrub  # noqa: E402
+
+# Fake tokens built at runtime so this file never contains a real-looking secret.
+GH = "ghp_" + "A1b2C3d4E5f6G7h8I9j0" * 2
+OPENAI = "sk-proj-" + "Zq8Xw7Vu6Ts5Rr4Qp3On"
+ANTHROPIC = "sk-ant-api03-" + "Mm9Nn8Bb7Vv6Cc5Xx4Zz"
+BEARER = "Lk3Jh5Gf7Ds9Aq2Ws4Ed6Rf8Tg"
+
+
+class ClassifyTests(unittest.TestCase):
+    def test_known_patterns(self):
+        self.assertEqual(mcpscrub.classify("X", GH)[0], "github_token")
+        self.assertEqual(mcpscrub.classify("X", ANTHROPIC)[0], "anthropic_key")
+        self.assertEqual(mcpscrub.classify("X", OPENAI)[0], "openai_key")
+
+    def test_placeholders_ignored(self):
+        for v in ["${GITHUB_TOKEN}", "${env:GITHUB_TOKEN}", "<your-token>", "your_api_key_here",
+                  "op://vault/item/field", "", "xxxxxxxxxxxx", "changeme"]:
+            self.assertIsNone(mcpscrub.classify("API_KEY", v), v)
+
+    def test_real_world_false_positives(self):
+        # Cases found by scanning 200 public MCP repos (scripts/scan_study.py).
+        cases = [
+            ("ANTHROPIC_API_KEY", "sk-ant-..."),
+            ("LASTSEARCH_API_KEY", "ls_..."),
+            ("ALGOVOI_API_KEY", "algv_..."),
+            ("CIPHERTRUST_PASSWORD", "yourpassword"),
+            ("MCP_HTTP_TOKEN", "replace-with-a-long-random-token"),
+            ("KEYCLOAK_AUTH_REALM", "master"),
+            ("POSTGRES_PASSWORD", "postgres"),
+        ]
+        for name, value in cases:
+            self.assertIsNone(mcpscrub.classify(name, value), f"{name}={value}")
+
+    def test_real_world_false_positives_round2(self):
+        cases = [
+            ("SUPABASE_JWT_SECRET", "fake-bench-secret-not-real-0123456789abcdef"),
+            ("AUTH0_DOMAIN", "dev-4yl51qvnwwd6g7xe.us.auth0.com"),
+            ("CLIENT_SECRET", "smart_db_client_secret"),
+            ("OPENAI_API_KEY", "sandbox_a3f2e1b4c5d6_OPENAI_API_KEY"),
+            ("CARBON_VOICE_API_KEY", "SUPER_SECRET"),
+            ("RC_GATEWAY_MAX_TOKENS", "128000"),
+            ("LITELLM_API_KEY", "sk-anything"),
+            ("HASURA_GRAPHQL_ADMIN_SECRET", "nhost-admin-secret"),
+            ("STORAGE_ACCESS_KEY", "minioaccesskey123"),
+            ("CORE_API_KEY", "xyz123"),
+            ("TOTP_SECRET_KEY", "YXV0aGJveC1sb2NhbC1kZXYtdG90cC1rZXktdjEhISE="),
+            ("GOOGLE_AUTH_PRIVATE_KEY", "-----BEGIN PRIVATE KEY-----\\n...\\n-----END PRIVATE KEY-----\\n"),
+            ("DATABASE_URL", "postgresql://user:password@localhost:5432/app"),
+            ("DATABASE_URL", "postgresql+psycopg://user:pass@host:5432/db"),
+            ("OPENAI_API_KEY", "sk-proj-abc123xyzabc123xyzabc"),
+        ]
+        for name, value in cases:
+            self.assertIsNone(mcpscrub.classify(name, value), f"{name}={value}")
+
+    def test_local_db_url_is_low_not_critical(self):
+        hit = mcpscrub.classify("DATABASE_URL", "postgres://app:Xk29fLq8Wz@localhost:5432/app")
+        self.assertEqual((hit[0], hit[2]), ("db_url_local", "low"))
+        hit = mcpscrub.classify("DATABASE_URL", "postgres://app:Xk29fLq8Wz@prod-db.acme-internal.net:5432/app")
+        self.assertEqual((hit[0], hit[2]), ("db_url", "critical"))
+
+    def test_real_private_key_caught(self):
+        body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7" * 2
+        hit = mcpscrub.classify("KEY", f"-----BEGIN PRIVATE KEY-----\\n{body}\\n-----END PRIVATE KEY-----")
+        self.assertEqual(hit[0], "private_key")
+
+    def test_dotenv_inline_comments(self):
+        self.assertEqual(mcpscrub.parse_dotenv_value('"" # replace with your key'), "")
+        self.assertEqual(mcpscrub.parse_dotenv_value('""   # openssl rand -base64 32'), "")
+        self.assertEqual(mcpscrub.parse_dotenv_value("abc123 # note"), "abc123")
+        self.assertEqual(mcpscrub.parse_dotenv_value("'quoted # not a comment'"), "quoted # not a comment")
+
+    def test_real_secret_still_caught_in_template(self):
+        tmp = Path(tempfile.mkdtemp())
+        p = tmp / ".env.example"
+        p.write_text(f"GITHUB_TOKEN={GH}\nOPENAI_API_KEY=sk-...\n")
+        found = mcpscrub.scan_file(p, "auto")
+        self.assertEqual([f.rule_id for f in found], ["github_token"])
+        self.assertEqual(found[0].severity, "critical")
+
+    def test_non_secret_names(self):
+        self.assertIsNone(mcpscrub.classify("AUTH_URL", "https://example.org/auth"))
+        self.assertIsNone(mcpscrub.classify("TOKEN_FILE", "/home/me/token.json"))
+
+    def test_header_and_url(self):
+        self.assertEqual(mcpscrub.classify("Authorization", f"Bearer {BEARER}")[3], BEARER)
+        hit = mcpscrub.classify("url", f"https://mcp.example.com/sse?api_key={BEARER}")
+        self.assertEqual(hit[0], "url_query_secret")
+
+
+class ScanAndFixTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        subprocess.run(["git", "init", "-q", str(self.root)], check=False)
+        (self.root / ".cursor").mkdir()
+        self.cfg = self.root / ".cursor" / "mcp.json"
+        self.cfg.write_text(
+            "{\n"
+            "  // Cursor allows comments\n"
+            '  "mcpServers": {\n'
+            '    "github": {"command": "npx", "args": ["-y", "server-github"],\n'
+            f'               "env": {{"GITHUB_TOKEN": "{GH}", "SAFE": "${{env:OTHER}}"}}}},\n'
+            '    "remote": {"url": "https://mcp.example.com/sse",\n'
+            f'               "headers": {{"Authorization": "Bearer {BEARER}"}}}},\n'
+            '    "llm": {"command": "llm-mcp", "args": ["--api-key", "' + OPENAI + '"]},\n'
+            "  }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        self.cwd = os.getcwd()
+        os.chdir(self.root)
+
+    def tearDown(self):
+        os.chdir(self.cwd)
+        self.tmp.cleanup()
+
+    def test_scan_finds_three(self):
+        findings = mcpscrub.scan_file(self.cfg, "auto")
+        rules = sorted(f.rule_id for f in findings)
+        self.assertEqual(rules, ["auth_header", "github_token", "openai_key"])
+        self.assertTrue(all(f.fixable for f in findings))
+        self.assertTrue(all(GH not in json.dumps(f.public()) for f in findings))
+
+    def test_fix_rewrites_and_moves_secrets(self):
+        code = mcpscrub.main([".", "--fix", "--format", "json", "-o", "r.json"])
+        self.assertEqual(code, 0)
+        text = self.cfg.read_text(encoding="utf-8")
+        self.assertNotIn(GH, text)
+        self.assertNotIn(OPENAI, text)
+        self.assertIn('"${env:GITHUB_TOKEN}"', text)
+        self.assertIn("Bearer ${env:REMOTE_AUTHORIZATION}", text)
+        self.assertIn("// Cursor allows comments", text)  # formatting preserved
+        env = self.cfg.parent / mcpscrub.ENV_FILE_NAME
+        self.assertIn(GH, env.read_text())
+        self.assertEqual(stat.S_IMODE(env.stat().st_mode), 0o600)
+        self.assertEqual(mcpscrub.scan_file(self.cfg, "auto"), [])
+
+    def test_dry_run_does_not_write_and_masks(self):
+        before = self.cfg.read_text(encoding="utf-8")
+        mcpscrub.main([".", "--dry-run", "--format", "json", "-o", "r.json"])
+        self.assertEqual(before, self.cfg.read_text(encoding="utf-8"))
+
+    def test_claude_desktop_not_auto_fixable(self):
+        p = self.root / "claude_desktop_config.json"
+        p.write_text(json.dumps({"mcpServers": {"gh": {"command": "x", "env": {"T": GH}}}}))
+        f = mcpscrub.scan_file(p, "auto")
+        self.assertEqual(len(f), 1)
+        self.assertFalse(f[0].fixable)
+        self.assertTrue(mcpscrub.scan_file(p, "dollar")[0].fixable)
+
+    def test_dotenv_not_ignored_flagged_ignored_skipped(self):
+        envf = self.root / ".env"
+        envf.write_text(f"GITHUB_TOKEN={GH}\n")
+        self.assertEqual(len(mcpscrub.scan_file(envf, "auto")), 1)
+        (self.root / ".gitignore").write_text(".env\n")
+        self.assertEqual(mcpscrub.scan_file(envf, "auto"), [])
+
+    def test_sarif_valid(self):
+        findings = mcpscrub.scan_file(self.cfg, "auto")
+        sarif = json.loads(mcpscrub.render_sarif(findings))
+        self.assertEqual(len(sarif["runs"][0]["results"]), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

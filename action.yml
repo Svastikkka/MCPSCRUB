@@ -1,0 +1,45 @@
+name: "mcpscrub"
+description: "Find hard-coded secrets in MCP / AI-agent configs and report them to GitHub code scanning"
+author: "Svastikkka"
+branding:
+  icon: "shield"
+  color: "red"
+
+inputs:
+  path:
+    description: "Path to scan"
+    default: "."
+  fail-on:
+    description: "Fail the job at or above this severity: critical | high | medium | low | none"
+    default: "high"
+  upload-sarif:
+    description: "Upload results to GitHub code scanning (needs security-events: write)"
+    default: "true"
+
+runs:
+  using: "composite"
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Run mcpscrub
+      id: scan
+      shell: bash
+      run: |
+        set +e
+        python "${{ github.action_path }}/mcpscrub.py" "${{ inputs.path }}" \
+          --format sarif -o mcpscrub.sarif --fail-on "${{ inputs.fail-on }}"
+        echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+        python "${{ github.action_path }}/mcpscrub.py" "${{ inputs.path }}" --no-color --fail-on none
+
+    - name: Upload SARIF
+      if: ${{ inputs.upload-sarif == 'true' }}
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: mcpscrub.sarif
+        category: mcpscrub
+
+    - name: Enforce threshold
+      shell: bash
+      run: exit ${{ steps.scan.outputs.exit_code }}
