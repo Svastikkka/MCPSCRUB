@@ -98,6 +98,39 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(hit[0], "url_query_secret")
 
 
+class RefStyleTests(unittest.TestCase):
+    def style(self, *parts):
+        return mcpscrub.ref_style_for(Path(*parts), "auto")
+
+    def test_claude_code(self):
+        self.assertEqual(self.style("repo", ".mcp.json"), "${{{}}}")
+        self.assertEqual(self.style("home", ".claude.json"), "${{{}}}")
+
+    def test_cursor(self):
+        self.assertEqual(self.style("repo", ".cursor", "mcp.json"), "${{env:{}}}")
+        self.assertEqual(self.style("home", ".cursor", "mcp.json"), "${{env:{}}}")
+
+    def test_vscode(self):
+        self.assertEqual(self.style("repo", ".vscode", "mcp.json"), "${{env:{}}}")
+        self.assertEqual(self.style("Library", "Application Support", "Code", "User", "mcp.json"), "${{env:{}}}")
+        self.assertEqual(self.style("home", ".copilot", "mcp-config.json"), "${{{}}}")
+
+    def test_gemini(self):
+        self.assertEqual(self.style("home", ".gemini", "settings.json"), "${{{}}}")
+
+    def test_windsurf(self):
+        self.assertEqual(self.style("home", ".config", "devin", "mcp_config.json"), "${{env:{}}}")
+        self.assertIsNone(self.style("home", ".codeium", "windsurf", "mcp_config.json"))
+
+    def test_report_only_clients(self):
+        self.assertIsNone(self.style("Library", "Application Support", "Claude", "claude_desktop_config.json"))
+        self.assertIsNone(self.style("home", ".codex", "config.toml"))
+
+    def test_override(self):
+        self.assertEqual(mcpscrub.ref_style_for(Path("claude_desktop_config.json"), "dollar"), "${{{}}}")
+        self.assertEqual(mcpscrub.ref_style_for(Path(".mcp.json"), "env"), "${{env:{}}}")
+
+
 class ScanAndFixTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -166,6 +199,24 @@ class ScanAndFixTests(unittest.TestCase):
         self.assertEqual(len(mcpscrub.scan_file(envf, "auto")), 1)
         (self.root / ".gitignore").write_text(".env\n")
         self.assertEqual(mcpscrub.scan_file(envf, "auto"), [])
+
+    def test_claude_code_remote_names_avoid_credentials(self):
+        p = self.root / ".mcp.json"
+        p.write_text(json.dumps({"mcpServers": {
+            "anthropic": {"type": "http", "url": "https://mcp.example.com/mcp",
+                          "headers": {"Authorization": f"Bearer {BEARER}"}},
+            "shared": {"type": "http", "url": "https://mcp.example.com/mcp",
+                       "headers": {"x-api-key": ANTHROPIC}},
+            "local": {"command": "x", "env": {"ANTHROPIC_API_KEY": ANTHROPIC, "GITHUB_TOKEN": GH}},
+        }}))
+        names = {f.secret: f.env_var for f in mcpscrub.scan_file(p, "auto")}
+        self.assertEqual(names[BEARER], "MCPSCRUB_ANTHROPIC_AUTHORIZATION")
+        self.assertTrue(names[ANTHROPIC].startswith("MCPSCRUB_"))
+        self.assertEqual(names[GH], "GITHUB_TOKEN")
+
+    def test_cursor_remote_names_unchanged(self):
+        f = [x for x in mcpscrub.scan_file(self.cfg, "auto") if x.rule_id == "auth_header"]
+        self.assertEqual(f[0].env_var, "REMOTE_AUTHORIZATION")
 
     def test_sarif_valid(self):
         findings = mcpscrub.scan_file(self.cfg, "auto")

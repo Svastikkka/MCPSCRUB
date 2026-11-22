@@ -42,7 +42,7 @@ SKIP_DIRS = {
 }
 MCP_FILE_NAMES = {
     "mcp.json", ".mcp.json", "claude_desktop_config.json", "mcp_config.json",
-    "cline_mcp_settings.json", "mcp_settings.json", ".claude.json",
+    "cline_mcp_settings.json", "mcp_settings.json", ".claude.json", "mcp-config.json",
 }
 SERVER_CONTAINERS = ("mcpServers", "servers", "mcp_servers", "context_servers")
 SERVER_HINT_KEYS = {
@@ -416,7 +416,13 @@ def ref_style_for(path: Path, override: str) -> str | None:
     if name == "mcp.json" and "user" in parts and "code" in parts:
         return "${{env:{}}}"  # VS Code user-level mcp.json
     if name in (".mcp.json", ".claude.json"):
-        return "${{{}}}"  # Claude Code expands ${VAR}
+        return "${{{}}}"  # Claude Code (and VS Code portable .mcp.json) expand ${VAR}
+    if name == "mcp-config.json" and ".copilot" in parts:
+        return "${{{}}}"  # VS Code / Copilot portable user config
+    if name == "settings.json" and ".gemini" in parts:
+        return "${{{}}}"  # Gemini CLI expands $VAR / ${VAR} in settings.json
+    if name == "mcp_config.json" and "devin" in parts:
+        return "${{env:{}}}"  # Windsurf Cascade Cortex-managed config
     return None  # client not known to expand variables -> report only
 
 
@@ -460,6 +466,14 @@ def scan_config(path: Path, text: str, kind: str, ref_override: str) -> list[Fin
     elif ignored is False:
         note = "file is not gitignored"
 
+    # Claude Code reads some credential variables as empty in a remote server's url/headers,
+    # so secrets used there get a prefixed name that is never one of those credentials.
+    claude_code = path.name.lower() in (".mcp.json", ".claude.json")
+    remote_secrets = {
+        hit[3] for jpath, _server, key, _value, hit in raw
+        if claude_code and (key == "url" or (len(jpath) >= 2 and jpath[-2] == "headers"))
+    }
+
     findings: list[Finding] = []
     names_by_secret: dict[str, str] = {}
     used_names: set[str] = set()
@@ -474,6 +488,8 @@ def scan_config(path: Path, text: str, kind: str, ref_override: str) -> list[Fin
                 base = f"{server}_{RULE_ENV_SUFFIX.get(rid, 'SECRET')}"
             else:
                 base = f"{server}_{key}"
+            if secret in remote_secrets:
+                base = f"MCPSCRUB_{base}"
             env_var = candidate = sanitize_env(base)
             n = 2
             while env_var in used_names:
@@ -587,10 +603,15 @@ def discover(root: Path) -> Iterator[Path]:
 
 def home_locations() -> list[Path]:
     h = Path.home()
+    xdg = Path(os.environ.get("XDG_CONFIG_HOME") or h / ".config")
+    copilot = Path(os.environ.get("COPILOT_HOME") or h / ".copilot")
     candidates = [
         h / ".cursor" / "mcp.json",
         h / ".claude.json",
+        copilot / "mcp-config.json",
+        xdg / "devin" / "mcp_config.json",
         h / ".codeium" / "windsurf" / "mcp_config.json",
+        h / ".codeium" / "windsurf-next" / "mcp_config.json",
         h / ".gemini" / "settings.json",
         h / ".codex" / "config.toml",
         h / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json",
@@ -603,6 +624,7 @@ def home_locations() -> list[Path]:
         candidates += [
             Path(appdata) / "Claude" / "claude_desktop_config.json",
             Path(appdata) / "Code" / "User" / "mcp.json",
+            Path(appdata) / "devin" / "mcp_config.json",
         ]
     return [p for p in candidates if p.is_file()]
 
@@ -788,7 +810,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Find and fix hard-coded secrets in MCP / AI-agent configs.",
     )
     p.add_argument("paths", nargs="*", default=["."], help="files or directories to scan (default: .)")
-    p.add_argument("--home", action="store_true", help="also scan global configs (Claude, Cursor, VS Code, Windsurf, Gemini, Codex)")
+    p.add_argument("--home", action="store_true", help="also scan global configs (Claude, Cursor, VS Code, Copilot, Windsurf, Gemini, Codex)")
     p.add_argument("--format", choices=["text", "json", "sarif"], default="text")
     p.add_argument("-o", "--output", help="write report to this file instead of stdout")
     p.add_argument("--fail-on", choices=["critical", "high", "medium", "low", "none"], default="high",

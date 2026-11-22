@@ -34,7 +34,7 @@ pip install mcpscrub          # or just copy mcpscrub.py, it has zero dependenci
 
 ```bash
 mcpscrub                      # scan current repo
-mcpscrub --home               # + global configs (Claude Desktop/Code, Cursor, VS Code, Windsurf, Gemini, Codex)
+mcpscrub --home               # + global configs (Claude Desktop/Code, Cursor, VS Code, Copilot, Windsurf, Gemini, Codex)
 mcpscrub --dry-run            # preview the fix as a diff (secrets masked)
 mcpscrub --fix                # rewrite to ${VAR} refs, move secrets to .env.mcpscrub (chmod 600, gitignored)
 mcpscrub --format sarif -o mcpscrub.sarif
@@ -58,13 +58,21 @@ Ignores placeholders like `${VAR}`, `${env:VAR}`, `<your-key>`, `op://...`.
 
 ## How `--fix` decides the reference syntax
 
-| Config | Written as |
-|---|---|
-| `.mcp.json`, `~/.claude.json` (Claude Code) | `${VAR}` |
-| `.cursor/mcp.json`, `.vscode/mcp.json` | `${env:VAR}` |
-| Claude Desktop, Windsurf, Codex, others | **report only**: force with `--ref-style dollar` or `env` |
+| Config | Written as | Source |
+|---|---|---|
+| `.mcp.json`, `~/.claude.json` (Claude Code; VS Code also reads a root `.mcp.json`) | `${VAR}` | [Claude Code MCP docs](https://code.claude.com/docs/en/mcp) |
+| `.cursor/mcp.json`, `~/.cursor/mcp.json` (Cursor) | `${env:VAR}` | [Cursor MCP docs](https://cursor.com/docs/context/mcp) |
+| `.vscode/mcp.json`, profile `mcp.json` (VS Code) | `${env:VAR}` | [VS Code MCP reference](https://code.visualstudio.com/docs/copilot/reference/mcp-configuration) |
+| `~/.copilot/mcp-config.json` (VS Code / Copilot) | `${VAR}` | [VS Code MCP reference](https://code.visualstudio.com/docs/copilot/reference/mcp-configuration) |
+| `~/.gemini/settings.json` (Gemini CLI) | `${VAR}` | [Gemini CLI configuration](https://geminicli.com/docs/reference/configuration) |
+| `~/.config/devin/mcp_config.json` (Windsurf Cascade) | `${env:VAR}` | [Windsurf Cascade MCP docs](https://docs.devin.ai/windsurf/plugins/cascade/mcp) |
+| Claude Desktop, `~/.codeium/windsurf/mcp_config.json`, Codex, others | **report only**: force with `--ref-style dollar` or `env` | no expansion documented |
 
 Check that your client version expands variables before you rely on `--fix`.
+Codex has no `${VAR}` expansion; use its `env_vars`, `bearer_token_env_var` or
+`env_http_headers` fields instead ([Codex MCP docs](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)).
+Claude Code reads some credential variables (such as `ANTHROPIC_API_KEY`) as empty in a remote
+server's `url` and `headers`, so in Claude Code configs `--fix` names those variables `MCPSCRUB_*`.
 The file's formatting and comments are kept, and the result is re-parsed before anything is written.
 
 **Always rotate keys that were committed.** Removing them from the file doesn't remove them from git history.
@@ -107,13 +115,17 @@ alongside these. They do different things.
 
 | | mcpscrub | [Snyk Agent Scan](https://github.com/snyk/agent-scan) |
 |---|---|---|
-| Main focus | Hard-coded secrets | Tool poisoning, prompt injection, supply chain |
+| Main focus | Hard-coded secrets in MCP configs | Prompt injection, tool poisoning, toxic flows, supply chain |
 | Auto-fix (`--fix`) | ✅ | — |
 | `.env` files not gitignored | ✅ | — |
-| Works offline, no account | ✅ | Needs a Snyk token; sends tool descriptions to its API |
-| Starts the MCP servers it scans | Never | Yes, to collect tool descriptions |
+| Works offline, no account | ✅ | Needs a Snyk API token; shares server configs and tool info with Snyk (secrets redacted) |
+| Starts the MCP servers it scans | Never | Yes, stdio servers, after asking (not in CI unless `--dangerously-run-mcp-servers`) |
 
-Cisco's open-source mcp-scanner is another good option for tool-level threats.
+Sources: [Agent Scan README](https://github.com/snyk/agent-scan),
+[scanning docs](https://github.com/snyk/agent-scan/blob/main/docs/scanning.md),
+[CLI reference](https://github.com/snyk/agent-scan/blob/main/docs/cli-reference.md).
+Cisco's open-source (Apache-2.0) [mcp-scanner](https://github.com/cisco-ai-defense/mcp-scanner)
+is another good option for tool-level threats.
 Corrections welcome. Open an issue if this table is out of date.
 
 ## Tests
