@@ -9,6 +9,9 @@ on:
       sample:
         description: "Number of repos to scan (0 = all candidates)"
         default: "300"
+      seed:
+        description: "Random seed for the sample (change it to get a fresh sample)"
+        default: "42"
 
 permissions:
   contents: read
@@ -29,7 +32,7 @@ jobs:
         run: python scripts/find_repos.py --limit "${{ inputs.limit }}" -o study/repos.txt
 
       - name: Scan repos
-        run: python scripts/scan_study.py study/repos.txt --sample "${{ inputs.sample }}" --workers 8 --out study > /dev/null
+        run: python scripts/scan_study.py study/repos.txt --sample "${{ inputs.sample }}" --seed "${{ inputs.seed }}" --workers 8 --out study > /dev/null
 
       - name: Anonymous summary
         run: cat study/summary.md >> "$GITHUB_STEP_SUMMARY"

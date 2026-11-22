@@ -63,14 +63,14 @@ RULE_ENV_SUFFIX = {
 
 # Order matters: more specific patterns first (sk-ant- before sk-).
 KNOWN_PATTERNS = [
-    ("anthropic_key", "Anthropic API key", r"sk-ant-[A-Za-z0-9_\-]{20,}", "critical"),
-    ("openai_key", "OpenAI API key", r"sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_\-]{20,}", "critical"),
+    ("anthropic_key", "Anthropic API key", r"(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_\-]{20,}", "critical"),
+    ("openai_key", "OpenAI API key", r"(?<![A-Za-z0-9])sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_\-]{20,}", "critical"),
     ("github_token", "GitHub token", r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}", "critical"),
     ("gitlab_token", "GitLab token", r"glpat-[A-Za-z0-9_\-]{20,}", "critical"),
     ("aws_access_key", "AWS access key ID", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", "critical"),
     ("stripe_live", "Stripe live key", r"(?:sk|rk)_live_[A-Za-z0-9]{20,}", "critical"),
     ("private_key", "Private key", r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----(?:\\n|\s)*[A-Za-z0-9+/=]{40,}", "critical"),
-    ("db_url", "Database URL with password", r"(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|rediss|amqp)://[^:\s/@]+:[^@\s/]+@", "critical"),
+    ("db_url", "Database URL with password", r"(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|rediss|amqp)(?:\+[a-z0-9]+)?://[^:\s/@]+:[^@\s/]+@", "critical"),
     ("slack_token", "Slack token", r"xox[abprs]-[A-Za-z0-9\-]{10,}", "high"),
     ("google_api_key", "Google API key", r"AIza[0-9A-Za-z_\-]{35}", "high"),
     ("huggingface_token", "Hugging Face token", r"hf_[A-Za-z0-9]{30,}", "high"),
@@ -83,13 +83,13 @@ COMPILED_PATTERNS = [(rid, name, re.compile(rx), sev) for rid, name, rx, sev in 
 
 SENSITIVE_NAME = re.compile(
     r"(api[_\-]?key|apikey|token|secret|passw(?:or)?d|pwd|credential|private[_\-]?key|"
-    r"access[_\-]?key|auth(?:orization)?|bearer|session|cookie)",
+    r"access[_\-]?key|auth(?:orization)?(?!or)|bearer|session|cookie)",
     re.I,
 )
 NON_SECRET_NAME = re.compile(
     r"(_url$|_uri$|url$|_endpoint|_host$|_path$|_file$|_dir$|_type$|_mode$|_name$|"
     r"_id$|expir|_ttl$|_timeout$|_len(gth)?$|_scope|_method$|_provider$|max_tokens|_tokens$|token_limit|"
-    r"_domain$|_realm$|_issuer$|_audience$|_region$|_limit$|_count$|_size$|_port$|_version$|_enabled$)",
+    r"_domain$|_realm$|_issuer$|_audience$|_region$|_limit$|_count$|_size$|_port$|_version$|_enabled$|_email$)",
     re.I,
 )
 PLACEHOLDER = re.compile(
@@ -129,8 +129,33 @@ def decodes_to_words(value: str) -> bool:
     return text.isprintable() and bool(re.search(r"(local|dev|test|example|demo|sample|key)", text, re.I))
 
 
+PHRASE = re.compile(r"[a-z]+(?:[-_][a-z]+)+")
+ENV_NAME_VALUE = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+")
+NON_ENV_EXT = re.compile(r"\.(html?|md|txt|js|mjs|cjs|ts|py|json|ya?ml|php|rb|go|java|sh)$", re.I)
+
+
 def looks_fake(value: str) -> bool:
-    return bool(LOOKS_FAKE.search(value)) or decodes_to_words(value)
+    return bool(LOOKS_FAKE.search(value)) or bool(PHRASE.fullmatch(value)) or decodes_to_words(value)
+
+
+def is_default(value: str) -> bool:
+    w = value.lower()
+    return w in DEFAULT_WORDS or w.rstrip("0123456789!@#$") in DEFAULT_WORDS
+
+
+def is_local_host(host: str) -> bool:
+    host = host.lower()
+    return host in LOCAL_HOSTS or host.endswith((".local", ".localhost"))
+
+
+def jwt_claims(token: str) -> dict:
+    import base64
+    try:
+        payload = token.split(".")[1]
+        data = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    except (IndexError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 # Short values only count as secrets under strongly secret-like names (not just "auth").
 STRONG_SECRET_NAME = re.compile(r"(passw|pwd|secret|token|api[_\-]?key|apikey|private[_\-]?key|access[_\-]?key)", re.I)
 PATH_LIKE = re.compile(r"^(/|~|\./|\.\./|[A-Za-z]:\\)|\.(json|pem|key|p12|crt|txt|ya?ml|toml)$", re.I)
@@ -305,12 +330,13 @@ def classify(name: str | None, value: str) -> tuple[str, str, str, str] | None:
         if rid == "db_url":
             parts = urlsplit(v)
             pw = parts.password or ""
-            if is_placeholder(pw) or pw.lower() in DEFAULT_WORDS or looks_fake(pw):
+            if is_placeholder(pw) or is_default(pw) or looks_fake(pw) or is_local_host(parts.hostname or ""):
                 return None
-            host = (parts.hostname or "").lower()
-            if host in LOCAL_HOSTS or host.endswith(".local") or host.endswith(".localhost"):
-                return "db_url_local", "Local dev database URL with password", "low", v
             secret = v  # replace the whole connection string
+        if rid == "jwt":
+            claims = jwt_claims(secret)
+            if claims.get("iss") == "supabase-demo" or claims.get("role") == "anon":
+                return None  # Supabase local demo keys / public anon keys
         if is_placeholder(secret) or (rid in ("openai_key", "anthropic_key") and looks_fake(secret[8:])):
             return None
         return rid, rname, sev, secret
@@ -318,7 +344,8 @@ def classify(name: str | None, value: str) -> tuple[str, str, str, str] | None:
     if re.match(r"^[a-z][a-z0-9+.\-]*://", v, re.I):
         parts = urlsplit(v)
         pw = parts.password or ""
-        if pw and not is_placeholder(pw) and pw.lower() not in DEFAULT_WORDS and not looks_fake(pw):
+        if (pw and not is_placeholder(pw) and not is_default(pw) and not looks_fake(pw)
+                and not is_local_host(parts.hostname or "")):
             return "url_password", "Password in URL", "high", pw
         for qk, qv in parse_qsl(parts.query):
             if SENSITIVE_NAME.search(qk) and len(qv) >= 8 and not is_placeholder(qv):
@@ -333,7 +360,8 @@ def classify(name: str | None, value: str) -> tuple[str, str, str, str] | None:
         return "auth_header", "Credential in auth header", "high", secret
 
     if name and SENSITIVE_NAME.search(name) and not NON_SECRET_NAME.search(name):
-        if is_placeholder(v) or PATH_LIKE.search(v) or v.lower() in DEFAULT_WORDS or looks_fake(v):
+        if (is_placeholder(v) or PATH_LIKE.search(v) or is_default(v) or looks_fake(v)
+                or ENV_NAME_VALUE.fullmatch(v)):
             return None
         if len(v) >= 16 and entropy(v) >= 3.0 and " " not in v:
             return "generic_secret", f"Hard-coded secret ({name})", "high", v
@@ -533,7 +561,7 @@ def parse_dotenv_value(raw: str) -> str:
 
 
 def scan_dotenv(path: Path, text: str) -> list[Finding]:
-    is_template = bool(re.search(r"\.(example|sample|template|dist)$", path.name, re.I))
+    is_template = bool(re.search(r"\.(example|sample|template|dist)(\.|$)", path.name, re.I))
     ignored = git_ignored(path)
     if not is_template and ignored is not False:
         return []  # gitignored or not in a repo: that's where secrets belong
@@ -550,6 +578,8 @@ def scan_dotenv(path: Path, text: str) -> list[Finding]:
         if not hit:
             continue
         rid, rname, sev, secret = hit
+        if is_template and rid.startswith("generic"):
+            continue  # templates ship dev defaults; only provider-format keys count there
         if is_template:
             if sev != "low":
                 sev = "critical" if not rid.startswith("generic") else "high"
@@ -577,7 +607,7 @@ def scan_file(path: Path, ref_override: str) -> list[Finding]:
         print(f"warning: {path}: {exc}", file=sys.stderr)
         return []
     low = path.name.lower()
-    if low == ".env" or low.startswith(".env."):
+    if low == ".env" or (low.startswith(".env.") and not NON_ENV_EXT.search(low)):
         if low == ENV_FILE_NAME:
             return []  # our own output file
         return scan_dotenv(path, text)

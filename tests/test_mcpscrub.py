@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import stat
@@ -63,11 +64,50 @@ class ClassifyTests(unittest.TestCase):
         for name, value in cases:
             self.assertIsNone(mcpscrub.classify(name, value), f"{name}={value}")
 
-    def test_local_db_url_is_low_not_critical(self):
-        hit = mcpscrub.classify("DATABASE_URL", "postgres://app:Xk29fLq8Wz@localhost:5432/app")
-        self.assertEqual((hit[0], hit[2]), ("db_url_local", "low"))
+    def test_local_db_url_ignored_remote_critical(self):
+        self.assertIsNone(mcpscrub.classify("DATABASE_URL", "postgres://app:Xk29fLq8Wz@localhost:5432/app"))
+        self.assertIsNone(mcpscrub.classify("DATABASE_URL", "postgresql+psycopg://app:app@localhost:5432/app"))
         hit = mcpscrub.classify("DATABASE_URL", "postgres://app:Xk29fLq8Wz@prod-db.acme-internal.net:5432/app")
         self.assertEqual((hit[0], hit[2]), ("db_url", "critical"))
+        hit = mcpscrub.classify("DATABASE_URL", "postgresql+asyncpg://app:Xk29fLq8Wz@prod-db.acme-internal.net/app")
+        self.assertEqual(hit[0], "db_url")
+
+    def test_real_world_false_positives_round3(self):
+        cases = [
+            ("MCP_TOKEN", "local-stdio"),
+            ("GITHUB_TOKEN", "automatically-provided-by-github"),
+            ("LITELLM_MASTER_KEY", "sk-acme-internal-master"),
+            ("bearer_token_env_var", "ACME_PRO_API_KEY"),
+            ("VITE_APP_DEFAULT_LOGIN_PASSWORD", "admin123"),
+            ("GIT_AUTHOR_EMAIL", "bot-7f3a9c@acme-mail.dev"),
+        ]
+        for name, value in cases:
+            self.assertIsNone(mcpscrub.classify(name, value), f"{name}={value}")
+
+    def test_sk_inside_other_vendor_key_is_not_openai(self):
+        hit = mcpscrub.classify("Authorization", "Bearer ctx7sk-1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e")
+        self.assertEqual(hit[0], "auth_header")
+
+    def test_supabase_demo_and_anon_jwts_ignored(self):
+        def jwt(claims):
+            enc = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("=")
+            return f"{enc({'alg': 'HS256', 'typ': 'JWT'})}.{enc(claims)}.Q2hhbmdlTWVQbGVhc2VTaWc"
+        self.assertIsNone(mcpscrub.classify("SUPABASE_SERVICE_ROLE_KEY", jwt({"iss": "supabase-demo", "role": "service_role"})))
+        self.assertIsNone(mcpscrub.classify("SUPABASE_ANON_KEY", jwt({"iss": "supabase", "role": "anon"})))
+        hit = mcpscrub.classify("SUPABASE_SERVICE_ROLE_KEY", jwt({"iss": "supabase", "ref": "abcdefghijklmnop", "role": "service_role"}))
+        self.assertEqual(hit[0], "jwt")
+
+    def test_templates_report_only_provider_keys(self):
+        tmp = Path(tempfile.mkdtemp())
+        p = tmp / ".env.example.ci"
+        p.write_text(f"WEAVIATE_API_KEY=Q8vLw3NzR7tYp2KxM5bJ4hTc\nDB_PASSWORD=techdemo\nGITHUB_TOKEN={GH}\n")
+        self.assertEqual([f.rule_id for f in mcpscrub.scan_file(p, "auto")], ["github_token"])
+
+    def test_env_named_non_env_files_skipped(self):
+        tmp = Path(tempfile.mkdtemp())
+        p = tmp / ".env.local.html"
+        p.write_text(f"<pre>GITHUB_TOKEN={GH}</pre>\n")
+        self.assertEqual(mcpscrub.scan_file(p, "auto"), [])
 
     def test_real_private_key_caught(self):
         body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7" * 2

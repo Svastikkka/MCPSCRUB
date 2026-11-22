@@ -54,7 +54,8 @@ Exit code is `1` when a finding is at or above `--fail-on` (default `high`), so 
 
 Detects Anthropic, OpenAI, GitHub, GitLab, AWS, Stripe, Slack, Google, Hugging Face, Notion,
 Linear, JWTs, private keys, DB URLs, and high-entropy values under secret-like names.
-Ignores placeholders like `${VAR}`, `${env:VAR}`, `<your-key>`, `op://...`.
+Ignores placeholders like `${VAR}`, `${env:VAR}`, `<your-key>`, `op://...`, local dev database
+URLs (`@localhost`, `@db`), Supabase demo/anon keys, and generic dev defaults in `.env.example` files.
 
 ## How `--fix` decides the reference syntax
 
