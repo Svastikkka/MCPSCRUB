@@ -84,6 +84,27 @@ class ClassifyTests(unittest.TestCase):
         for name, value in cases:
             self.assertIsNone(mcpscrub.classify(name, value), f"{name}={value}")
 
+    def test_real_world_false_positives_round4(self):
+        cases = [
+            ("GITHUB_TOKEN", "ENC[AES256_GCM,data:Zm9vYmFyYmF6,iv:Q2hhbmdl,tag:TWVQbGVh,type:str]"),
+            ("APP_SECRET", "s3cret"),
+            ("DATABASE_URI", "postgresql://localhost:5432/postgres?user=postgres&password=postgres"),
+            ("AWS_ACCESS_KEY_ID", "AKIAIOSFODNN7STAGING"),
+            ("AWS_SECRET_ACCESS_KEY", "staging-wJalrXUtnFEMI/K7MDENG"),
+            ("DB_PASSWORD", "Staging_Billing_2025"),
+        ]
+        for name, value in cases:
+            self.assertIsNone(mcpscrub.classify(name, value), f"{name}={value}")
+
+    def test_firebase_key_ignored_google_key_caught(self):
+        key = "AIza" + ("Xk29fLq8Wz" * 4)[:35]
+        self.assertIsNone(mcpscrub.classify("VITE_FIREBASE_API_KEY", key))
+        self.assertEqual(mcpscrub.classify("GOOGLE_MAPS_KEY", key)[0], "google_api_key")
+
+    def test_uppercase_key_not_mistaken_for_env_name(self):
+        hit = mcpscrub.classify("PAYMENTS_API_KEY", "SB_HQ7K2M9PX4RT8WZ3NB6HC1JD5FG0SAYLE2UV8QM3KT7RW")
+        self.assertEqual(hit[0], "generic_secret")
+
     def test_sk_inside_other_vendor_key_is_not_openai(self):
         hit = mcpscrub.classify("Authorization", "Bearer ctx7sk-1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e")
         self.assertEqual(hit[0], "auth_header")

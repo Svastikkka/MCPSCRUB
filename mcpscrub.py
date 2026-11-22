@@ -64,7 +64,7 @@ RULE_ENV_SUFFIX = {
 # Order matters: more specific patterns first (sk-ant- before sk-).
 KNOWN_PATTERNS = [
     ("anthropic_key", "Anthropic API key", r"(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_\-]{20,}", "critical"),
-    ("openai_key", "OpenAI API key", r"(?<![A-Za-z0-9])sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_\-]{20,}", "critical"),
+    ("openai_key", "OpenAI-style API key (sk-)", r"(?<![A-Za-z0-9])sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_\-]{20,}", "critical"),
     ("github_token", "GitHub token", r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}", "critical"),
     ("gitlab_token", "GitLab token", r"glpat-[A-Za-z0-9_\-]{20,}", "critical"),
     ("aws_access_key", "AWS access key ID", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", "critical"),
@@ -96,7 +96,7 @@ PLACEHOLDER = re.compile(
     r"^\s*$|\$\{|\{\{.*\}\}|^<.*>$|^\$[A-Za-z_][A-Za-z0-9_]*$|^your|your[_\-\s]|xxx|changeme|"
     r"change[_\-]me|example|placeholder|replace|^insert|^enter[_\-\s]|^put[_\-\s]|^set[_\-\s]|"
     r"^generate|^todo|^tbd|^fill|dummy|redacted|\*{3,}|\.\.\.|…|^op://|"
-    r"^vault:|^env:|^secret:|^\$\(|^(none|null|true|false|undefined)$",
+    r"^vault:|^env:|^secret:|^\$\(|^ENC\[|^(none|null|true|false|undefined)$",
     re.I,
 )
 # Common dev defaults: not leaked secrets (e.g. POSTGRES_PASSWORD=postgres in an example file).
@@ -108,7 +108,7 @@ DEFAULT_WORDS = {
 # Values that read like words, demos or the variable's own name - real random secrets don't.
 LOOKS_FAKE = re.compile(
     r"(secret|passw|token|api[_\-]?key|apikey|private|access[_\-]?key|fake|not[_\-]?real|sandbox|"
-    r"sample|anything|abc123|xyz|123456|^test|demo|local[_\-]?dev)",
+    r"sample|anything|abc123|xyz|123456|^test|demo|local[_\-]?dev|(?:^|[_\-])stag(?:e|ing)[_\-]|wJalrXUtnFEMI)",
     re.I,
 )
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "::1", "host", "db", "database", "postgres",
@@ -130,7 +130,8 @@ def decodes_to_words(value: str) -> bool:
 
 
 PHRASE = re.compile(r"[a-z]+(?:[-_][a-z]+)+")
-ENV_NAME_VALUE = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+")
+ENV_NAME_VALUE = re.compile(r"[A-Z][A-Z0-9]{0,15}(?:_[A-Z0-9]{1,15})+")
+LEET = str.maketrans("013457@$", "oieastas")
 NON_ENV_EXT = re.compile(r"\.(html?|md|txt|js|mjs|cjs|ts|py|json|ya?ml|php|rb|go|java|sh)$", re.I)
 
 
@@ -140,7 +141,8 @@ def looks_fake(value: str) -> bool:
 
 def is_default(value: str) -> bool:
     w = value.lower()
-    return w in DEFAULT_WORDS or w.rstrip("0123456789!@#$") in DEFAULT_WORDS
+    return (w in DEFAULT_WORDS or w.rstrip("0123456789!@#$") in DEFAULT_WORDS
+            or w.translate(LEET) in DEFAULT_WORDS)
 
 
 def is_local_host(host: str) -> bool:
@@ -333,6 +335,10 @@ def classify(name: str | None, value: str) -> tuple[str, str, str, str] | None:
             if is_placeholder(pw) or is_default(pw) or looks_fake(pw) or is_local_host(parts.hostname or ""):
                 return None
             secret = v  # replace the whole connection string
+        if rid == "aws_access_key" and secret.startswith("AKIAIOSFODNN7"):
+            return None  # AWS's documented example key and variants of it
+        if rid == "google_api_key" and name and "firebase" in name.lower():
+            return None  # Firebase web API keys are public identifiers
         if rid == "jwt":
             claims = jwt_claims(secret)
             if claims.get("iss") == "supabase-demo" or claims.get("role") == "anon":
@@ -348,7 +354,8 @@ def classify(name: str | None, value: str) -> tuple[str, str, str, str] | None:
                 and not is_local_host(parts.hostname or "")):
             return "url_password", "Password in URL", "high", pw
         for qk, qv in parse_qsl(parts.query):
-            if SENSITIVE_NAME.search(qk) and len(qv) >= 8 and not is_placeholder(qv):
+            if (SENSITIVE_NAME.search(qk) and len(qv) >= 8 and not is_placeholder(qv)
+                    and not is_default(qv) and not is_local_host(parts.hostname or "")):
                 return "url_query_secret", f"Secret in URL query ({qk})", "high", qv
         return None
 
