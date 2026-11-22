@@ -96,6 +96,11 @@ class ClassifyTests(unittest.TestCase):
         for name, value in cases:
             self.assertIsNone(mcpscrub.classify(name, value), f"{name}={value}")
 
+    def test_fake_marked_values_ignored_in_every_rule(self):
+        self.assertIsNone(mcpscrub.classify("GEMINI_API_KEY", "AIza" + "FAKE" * 8 + "123"))
+        self.assertIsNone(mcpscrub.classify("Authorization", "Bearer FAKE-acme-token-0003"))
+        self.assertIsNone(mcpscrub.classify("serverUrl", "https://mcp.acme.dev/sse?api_key=FAKEKEY000000009"))
+
     def test_firebase_key_ignored_google_key_caught(self):
         key = "AIza" + ("Xk29fLq8Wz" * 4)[:35]
         self.assertIsNone(mcpscrub.classify("VITE_FIREBASE_API_KEY", key))

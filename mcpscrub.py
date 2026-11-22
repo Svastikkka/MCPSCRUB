@@ -95,7 +95,7 @@ NON_SECRET_NAME = re.compile(
 PLACEHOLDER = re.compile(
     r"^\s*$|\$\{|\{\{.*\}\}|^<.*>$|^\$[A-Za-z_][A-Za-z0-9_]*$|^your|your[_\-\s]|xxx|changeme|"
     r"change[_\-]me|example|placeholder|replace|^insert|^enter[_\-\s]|^put[_\-\s]|^set[_\-\s]|"
-    r"^generate|^todo|^tbd|^fill|dummy|redacted|\*{3,}|\.\.\.|…|^op://|"
+    r"^generate|^todo|^tbd|^fill|dummy|fake|not[_\-]?real|redacted|\*{3,}|\.\.\.|…|^op://|"
     r"^vault:|^env:|^secret:|^\$\(|^ENC\[|^(none|null|true|false|undefined)$",
     re.I,
 )
