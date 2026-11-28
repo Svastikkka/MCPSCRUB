@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import parse_qsl, urlsplit
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 ENV_FILE_NAME = ".env.mcpscrub"
 MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -368,7 +368,7 @@ def classify(name: str | None, value: str) -> tuple[str, str, str, str] | None:
 
     if name and SENSITIVE_NAME.search(name) and not NON_SECRET_NAME.search(name):
         if (is_placeholder(v) or PATH_LIKE.search(v) or is_default(v) or looks_fake(v)
-                or ENV_NAME_VALUE.fullmatch(v)):
+                or ENV_NAME_VALUE.fullmatch(v) or not v.isascii()):
             return None
         if len(v) >= 16 and entropy(v) >= 3.0 and " " not in v:
             return "generic_secret", f"Hard-coded secret ({name})", "high", v

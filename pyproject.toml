@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mcpscrub"
-version = "0.1.1"
+version = "0.1.2"
 description = "Find and fix hard-coded secrets in MCP / AI-agent configs (Claude, Cursor, VS Code, Windsurf, Codex)."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -21,6 +21,8 @@ classifiers = [
 
 [project.urls]
 Homepage = "https://svastikkka.com"
+Source = "https://github.com/Svastikkka/mcpscrub"
+Issues = "https://github.com/Svastikkka/mcpscrub/issues"
 
 [project.scripts]
 mcpscrub = "mcpscrub:main"
